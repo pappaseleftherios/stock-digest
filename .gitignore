@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Personal portfolio data — never commit holdings/financial info
+portfolio.json
+
+# Logs & OS noise
+*.log
+.DS_Store
+Thumbs.db
