@@ -207,6 +207,51 @@ describe('ollama client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('generate auto-picks a text model, skipping image models', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/tags')) {
+        return jsonResponse({
+          models: [
+            {
+              name: 'qwen-image-2.1-turbo-F16:latest',
+              details: { family: 'qwen_image', capabilities: ['completion'] },
+            },
+            {
+              name: 'qwen3.8-27b-cline:latest',
+              details: { family: 'qwen35', capabilities: ['tools', 'thinking', 'completion'] },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ response: 'ok' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const text = await generate('p', { baseUrl: 'http://localhost:11434' });
+    expect(text).toBe('ok');
+    const body = JSON.parse(fetchMock.mock.calls[1]![1]!.body as string);
+    expect(body.model).toBe('qwen3.8-27b-cline:latest');
+  });
+
+  it('generate throws a helpful error when only image models are available', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/tags')) {
+        return jsonResponse({
+          models: [
+            {
+              name: 'qwen-image-2.1-turbo-F16:latest',
+              details: { family: 'qwen_image', capabilities: ['completion'] },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ response: 'ok' });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generate('p', { baseUrl: 'http://localhost:11434' })).rejects.toThrow(
+      /No text-generation models available/,
+    );
+  });
+
   it('generate throws AiError when the server is unreachable', async () => {
     vi.stubGlobal(
       'fetch',

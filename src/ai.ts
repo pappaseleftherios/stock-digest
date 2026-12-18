@@ -35,12 +35,22 @@ export function ollamaBaseUrl(): string {
   return withScheme.replace(/\/+$/, '');
 }
 
+interface ModelInfo {
+  name: string;
+  details?: { family?: string; capabilities?: string[] };
+}
+
 interface TagsResponse {
-  models?: { name: string }[];
+  models?: ModelInfo[];
 }
 
 /** List the model names available on the Ollama server. */
 export async function listModels(baseUrl: string = ollamaBaseUrl(), timeoutMs = 3000): Promise<string[]> {
+  return (await listModelInfo(baseUrl, timeoutMs)).map((m) => m.name);
+}
+
+/** List full model metadata (name + capabilities) from the Ollama server. */
+export async function listModelInfo(baseUrl: string = ollamaBaseUrl(), timeoutMs = 3000): Promise<ModelInfo[]> {
   let res: Response;
   try {
     res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
@@ -51,7 +61,7 @@ export async function listModels(baseUrl: string = ollamaBaseUrl(), timeoutMs = 
     throw new AiError(`Ollama responded with HTTP ${res.status}.`);
   }
   const data = (await res.json()) as TagsResponse;
-  return (data.models ?? []).map((m) => m.name);
+  return data.models ?? [];
 }
 
 /**
@@ -113,11 +123,27 @@ export async function generate(prompt: string, opts: GenerateOptions = {}): Prom
   return text;
 }
 
+/**
+ * Whether a model can be used for text generation. Image models (e.g.
+ * `qwen-image-*`) are excluded — they cannot answer text prompts and Ollama
+ * returns HTTP 500 when they are. Models without capability metadata are
+ * assumed to be text models.
+ */
+function isTextModel(model: ModelInfo): boolean {
+  const family = model.details?.family ?? '';
+  if (/image/i.test(model.name) || /image/i.test(family)) return false;
+  const caps = model.details?.capabilities ?? [];
+  return caps.length === 0 || caps.includes('completion');
+}
+
 async function pickModel(baseUrl: string): Promise<string> {
-  const models = await listModels(baseUrl);
-  const first = models[0];
+  const models = await listModelInfo(baseUrl);
+  const first = models.find(isTextModel)?.name;
   if (!first) {
-    throw new AiError('No models available in Ollama. Run "ollama pull <model>" first.');
+    throw new AiError(
+      'No text-generation models available in Ollama (image models are skipped). ' +
+        'Run "ollama pull <model>" first.',
+    );
   }
   return first;
 }
