@@ -10,16 +10,19 @@
  *   status                    Show live status of all holdings
  *   watch                     Live-refreshing status (Ctrl+C to stop)
  *   digest                    Live status + AI digest from a local Ollama model
+ *   init                      Create stockdigest.json with a preferred model
  */
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
+import { promises as fs } from 'node:fs';
 import { loadPortfolio, savePortfolio } from './storage.js';
 import { getQuote, getQuotes, searchSymbols } from './quotes.js';
 import { buildDigestPrompt, buildStatusRow, normalizeSymbol, resolveSymbol } from './service.js';
 import { renderStatusTable } from './render.js';
-import { generate, resolveModel } from './ai.js';
-import { preferredModel } from './config.js';
+import { generate, resolveModel, listModelInfo, isTextModel } from './ai.js';
+import type { ModelInfo } from './ai.js';
+import { preferredModel, writeConfig, configPath } from './config.js';
 import type { Holding, StatusRow } from './types.js';
 
 const program = new Command();
@@ -46,6 +49,9 @@ Examples:
   stockdigest digest -m qwen3              AI digest of your portfolio
   stockdigest digest --deep                Richer, sectioned AI digest (slower)
   stockdigest insights --no-table          AI digest only, without the status table
+  stockdigest init                         Create stockdigest.json (interactive picker)
+  stockdigest init -m qwen3.8-27b-cline    Create stockdigest.json with a specific model
+  stockdigest init --force                 Overwrite an existing stockdigest.json
 
 Notes:
   - Your portfolio is stored in portfolio.json in the current directory.
@@ -265,11 +271,131 @@ program
     }
   });
 
+// ---------------------------------------------------------------------------
+// init
+// ---------------------------------------------------------------------------
+program
+  .command('init')
+  .description('Create stockdigest.json with a preferred Ollama model')
+  .option('-m, --model <name>', 'model to save (skips the interactive picker)')
+  .option('--force', 'overwrite an existing stockdigest.json')
+  .action(async (opts: { model?: string; force?: boolean }) => {
+    const file = configPath();
+    const exists = await fileExists(file);
+
+    if (exists && !opts.force) {
+      console.log(chalk.yellow(`${file} already exists.`));
+      console.log(chalk.dim(`Run "stockdigest init --force" to overwrite it.`));
+      return;
+    }
+
+    // Fetch the installed models (also validates the Ollama connection).
+    const spinner = ora('Querying Ollama for available models…').start();
+    let textModels: ModelInfo[];
+    try {
+      const all = await listModelInfo();
+      textModels = all.filter(isTextModel);
+      spinner.succeed(`Found ${textModels.length} text model(s) on Ollama.`);
+    } catch (err) {
+      spinner.stop();
+      fail(err);
+      return;
+    }
+
+    if (textModels.length === 0) {
+      console.log(chalk.yellow('No text-generation models found in Ollama.'));
+      console.log(chalk.dim('Pull one first (e.g. "ollama pull qwen3") and re-run init.'));
+      return;
+    }
+
+    // Decide which model to save: explicit flag, or interactive pick.
+    let chosen: string | undefined;
+    if (opts.model) {
+      chosen = opts.model;
+    } else if (textModels.length === 1) {
+      chosen = textModels[0]!.name;
+      console.log(chalk.dim(`Only one text model available — using ${chalk.bold(chosen)}.`));
+    } else if (process.stdin.isTTY) {
+      chosen = await pickModel(textModels);
+      if (!chosen) {
+        console.log(chalk.yellow('Aborted — no model selected.'));
+        return;
+      }
+    } else {
+      // Non-interactive with no -m: default to the first text model.
+      chosen = textModels[0]!.name;
+      console.log(chalk.dim(`Non-interactive — defaulting to ${chalk.bold(chosen)}.`));
+    }
+
+    // Validate the chosen model against the live list (exact or name-without-tag).
+    const match = textModels.find(
+      (m) => m.name === chosen || m.name.split(':')[0] === chosen,
+    );
+    if (!match) {
+      const available = textModels.map((m) => m.name).join(', ');
+      console.log(chalk.red(`Model "${chosen}" is not an available text model.`));
+      console.log(chalk.dim(`Available: ${available}`));
+      return;
+    }
+
+    const model = match.name;
+    try {
+      await writeConfig({ model }, process.cwd(), { force: opts.force });
+    } catch (err) {
+      fail(err);
+      return;
+    }
+
+    console.log(chalk.green(`Wrote ${chalk.bold(file)}`));
+    console.log(chalk.dim(`Preferred model: ${chalk.bold(model)}`));
+    console.log('');
+    console.log(chalk.dim('Model precedence (highest first):'));
+    console.log(chalk.dim('  1. -m/--model flag'));
+    console.log(chalk.dim('  2. OLLAMA_MODEL env var'));
+    console.log(chalk.dim(`  3. ${file} (this file)`));
+    console.log(chalk.dim('  4. first text model in Ollama'));
+  });
+
 program.parse(process.argv);
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+/** True when the file exists. */
+async function fileExists(file: string): Promise<boolean> {
+  try {
+    await fs.access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Interactive model picker. Prompts for a number (or exact name) from the
+ * text-capable models. Returns the chosen full model name, or undefined if
+ * the user cancels / picks nothing.
+ */
+async function pickModel(models: ModelInfo[]): Promise<string | undefined> {
+  const readline = await import('node:readline/promises');
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log(`\n${chalk.bold('Choose a preferred model:')} (number or exact name)`);
+    models.forEach((m, i) => {
+      console.log(`  ${i + 1}. ${chalk.bold(m.name)}`);
+    });
+    console.log(chalk.dim(`  0. cancel`));
+    const answer = (await rl.question(`Selection: `)).trim();
+    if (!answer || answer === '0') return undefined;
+    if (/^\d+$/.test(answer)) {
+      const idx = Number(answer) - 1;
+      return models[idx]?.name;
+    }
+    return answer;
+  } finally {
+    rl.close();
+  }
+}
 async function fetchStatusRows(holdings: Holding[]): Promise<StatusRow[]> {
   const symbols = holdings.map((h) => h.symbol);
   const spinner = ora(`Fetching quotes for ${symbols.length} symbol(s)…`).start();

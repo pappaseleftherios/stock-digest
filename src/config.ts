@@ -35,6 +35,31 @@ export async function loadConfig(cwd: string = process.cwd()): Promise<DigestCon
 }
 
 /**
+ * Write the config file atomically (tmp file + rename).
+ * Refuses to overwrite an existing file unless `force` is set.
+ */
+export async function writeConfig(
+  config: DigestConfig,
+  cwd: string = process.cwd(),
+  opts: { force?: boolean } = {},
+): Promise<void> {
+  const file = configPath(cwd);
+  let exists = false;
+  try {
+    await fs.access(file);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (exists && !opts.force) {
+    throw new Error(`${file} already exists. Re-run with --force to overwrite it.`);
+  }
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`);
+  await fs.rename(tmp, file);
+}
+
+/**
  * Resolve the preferred model name, highest priority first:
  *   1. CLI flag value (from -m/--model)
  *   2. OLLAMA_MODEL environment variable

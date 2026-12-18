@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { loadConfig, preferredModel, configPath } from '../src/config.js';
+import { loadConfig, preferredModel, configPath, writeConfig } from '../src/config.js';
 
 describe('config', () => {
   let dir: string;
@@ -61,5 +61,35 @@ describe('config', () => {
     await expect(preferredModel(undefined, dir)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('stockdigest.json'));
     warn.mockRestore();
+  });
+
+  it('writeConfig creates the file with 2-space JSON and a trailing newline', async () => {
+    await writeConfig({ model: 'qwen3.8-27b-cline' }, dir);
+    const raw = await fs.readFile(path.join(dir, 'stockdigest.json'), 'utf8');
+    expect(raw).toBe('{\n  "model": "qwen3.8-27b-cline"\n}\n');
+  });
+
+  it('writeConfig round-trips with loadConfig', async () => {
+    await writeConfig({ model: 'llama3:8b' }, dir);
+    await expect(loadConfig(dir)).resolves.toEqual({ model: 'llama3:8b' });
+  });
+
+  it('writeConfig refuses to overwrite an existing file without force', async () => {
+    await writeConfig({ model: 'first' }, dir);
+    await expect(writeConfig({ model: 'second' }, dir)).rejects.toThrow(/already exists/);
+    // The original value is preserved.
+    await expect(loadConfig(dir)).resolves.toEqual({ model: 'first' });
+  });
+
+  it('writeConfig overwrites an existing file when force is set', async () => {
+    await writeConfig({ model: 'first' }, dir);
+    await writeConfig({ model: 'second' }, dir, { force: true });
+    await expect(loadConfig(dir)).resolves.toEqual({ model: 'second' });
+  });
+
+  it('writeConfig leaves no temp file behind', async () => {
+    await writeConfig({ model: 'qwen3' }, dir);
+    const entries = await fs.readdir(dir);
+    expect(entries).toEqual(['stockdigest.json']);
   });
 });

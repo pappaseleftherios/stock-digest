@@ -36,7 +36,7 @@ export function ollamaBaseUrl(): string {
   return withScheme.replace(/\/+$/, '');
 }
 
-interface ModelInfo {
+export interface ModelInfo {
   name: string;
   details?: { family?: string; capabilities?: string[] };
 }
@@ -130,7 +130,7 @@ export async function generate(prompt: string, opts: GenerateOptions = {}): Prom
  * returns HTTP 500 when they are. Models without capability metadata are
  * assumed to be text models.
  */
-function isTextModel(model: ModelInfo): boolean {
+export function isTextModel(model: ModelInfo): boolean {
   const family = model.details?.family ?? '';
   if (/image/i.test(model.name) || /image/i.test(family)) return false;
   const caps = model.details?.capabilities ?? [];
