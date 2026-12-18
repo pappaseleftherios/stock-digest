@@ -12,7 +12,8 @@
  *   - OLLAMA_HOST env var overrides the base URL (default http://localhost:11434).
  *     Accepts either Ollama's native `host:port` form (e.g. `0.0.0.0:11434`) or
  *     a full URL (e.g. `http://127.0.0.1:11434`).
- *   - The model is auto-picked (first available) unless one is passed in.
+ *   - The model is auto-picked (first text model) unless one is passed in;
+ *     see resolveModel() for preferred-model validation.
  */
 
 /** Error thrown when the local model server cannot be used. */
@@ -82,7 +83,7 @@ export function stripThinking(text: string): string {
 }
 
 export interface GenerateOptions {
-  /** Model name; auto-picked (first available) when omitted. */
+  /** Model name; auto-picked (first text model) when omitted. */
   model?: string;
   /** Ollama base URL; defaults to OLLAMA_HOST or http://localhost:11434. Accepts
    *  Ollama's native `host:port` form or a full URL. */
@@ -97,7 +98,7 @@ export interface GenerateOptions {
 export async function generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
   const baseUrl = opts.baseUrl ?? ollamaBaseUrl();
   const timeoutMs = opts.timeoutMs ?? 120_000;
-  const model = opts.model ?? (await pickModel(baseUrl));
+  const model = opts.model ?? (await resolveModel(undefined, baseUrl));
 
   let res: Response;
   try {
@@ -136,8 +137,26 @@ function isTextModel(model: ModelInfo): boolean {
   return caps.length === 0 || caps.includes('completion');
 }
 
-async function pickModel(baseUrl: string): Promise<string> {
+/**
+ * Resolve the model name to use for generation.
+ *
+ * When `preferred` is provided, it must match an installed model — either by
+ * exact name or by name without the `:tag` suffix (e.g. `qwen3.8-27b-cline`
+ * matches `qwen3.8-27b-cline:latest`). A stale name fails loudly with the
+ * list of available models instead of silently falling back.
+ *
+ * When omitted, the first text-capable model is used (image models skipped).
+ */
+export async function resolveModel(preferred?: string, baseUrl: string = ollamaBaseUrl()): Promise<string> {
   const models = await listModelInfo(baseUrl);
+  if (preferred) {
+    const match = models.find((m) => m.name === preferred || m.name.split(':')[0] === preferred);
+    if (!match) {
+      const available = models.map((m) => m.name).join(', ') || '(none installed)';
+      throw new AiError(`Model "${preferred}" is not available in Ollama. Available: ${available}.`);
+    }
+    return match.name;
+  }
   const first = models.find(isTextModel)?.name;
   if (!first) {
     throw new AiError(

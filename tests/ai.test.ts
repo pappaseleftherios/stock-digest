@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { listModels, generate, stripThinking, AiError, ollamaBaseUrl } from '../src/ai.js';
+import { listModels, generate, stripThinking, resolveModel, AiError, ollamaBaseUrl } from '../src/ai.js';
 import { buildDigestPrompt, computeMomentum } from '../src/service.js';
 import type { StatusRow } from '../src/types.js';
 
@@ -287,5 +287,47 @@ describe('ollama client', () => {
     await expect(
       generate('p', { baseUrl: 'http://localhost:11434', model: 'llama3', timeoutMs: 50 }),
     ).rejects.toThrow(AiError);
+  });
+});
+
+describe('resolveModel', () => {
+  const tags = {
+    models: [
+      { name: 'qwen-image-2.1-turbo-F16:latest', details: { family: 'qwen_image', capabilities: ['completion'] } },
+      { name: 'qwen3.8-27b-cline:latest', details: { family: 'qwen35', capabilities: ['tools', 'thinking', 'completion'] } },
+      { name: 'llama3:8b', details: { family: 'llama', capabilities: ['completion'] } },
+    ],
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('accepts a preferred model by exact name', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(tags)));
+    await expect(resolveModel('qwen3.8-27b-cline:latest')).resolves.toBe('qwen3.8-27b-cline:latest');
+  });
+
+  it('matches a preferred model without the :tag suffix', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(tags)));
+    await expect(resolveModel('qwen3.8-27b-cline')).resolves.toBe('qwen3.8-27b-cline:latest');
+  });
+
+  it('throws with the available list when the preferred model is missing', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(tags)));
+    const err = (await resolveModel('gpt-4').catch((e) => e)) as Error;
+    expect(err).toBeInstanceOf(AiError);
+    expect(err.message).toContain('gpt-4');
+    expect(err.message).toContain('qwen3.8-27b-cline:latest');
+  });
+
+  it('falls back to the first text model when no preference is given', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(tags)));
+    await expect(resolveModel(undefined)).resolves.toBe('qwen3.8-27b-cline:latest');
+  });
+
+  it('throws a helpful error when only image models are installed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ models: [tags.models[0]!] })));
+    await expect(resolveModel(undefined)).rejects.toThrow(/No text-generation models available/);
   });
 });

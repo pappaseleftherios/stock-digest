@@ -7,6 +7,9 @@ dist/
 # Personal portfolio data — never commit holdings/financial info
 portfolio.json
 
+# Personal CLI config (preferred Ollama model)
+stockdigest.json
+
 # Logs & OS noise
 *.log
 .DS_Store

@@ -18,7 +18,8 @@ import { loadPortfolio, savePortfolio } from './storage.js';
 import { getQuote, getQuotes, searchSymbols } from './quotes.js';
 import { buildDigestPrompt, buildStatusRow, normalizeSymbol, resolveSymbol } from './service.js';
 import { renderStatusTable } from './render.js';
-import { generate } from './ai.js';
+import { generate, resolveModel } from './ai.js';
+import { preferredModel } from './config.js';
 import type { Holding, StatusRow } from './types.js';
 
 const program = new Command();
@@ -50,7 +51,9 @@ Notes:
   - Your portfolio is stored in portfolio.json in the current directory.
   - Live quotes are fetched from Yahoo Finance.
   - digest/insights requires a local Ollama server (default: http://localhost:11434);
-    set OLLAMA_HOST to override, and use -m/--model to pick a specific model.
+    set OLLAMA_HOST to override.
+  - Model selection (highest priority first): -m/--model, OLLAMA_MODEL env var,
+    "model" in stockdigest.json, otherwise the first text model in Ollama.
   - Run "stockdigest help <command>" for details on a single command.
 `,
 );
@@ -230,7 +233,7 @@ program
   .command('digest')
   .alias('insights')
   .description('Show live status plus an AI digest of your portfolio (requires a local Ollama model)')
-  .option('-m, --model <name>', 'Ollama model to use (default: first available)')
+  .option('-m, --model <name>', 'Ollama model to use (overrides stockdigest.json and OLLAMA_MODEL; default: first text model)')
   .option('--no-table', 'skip the status table and only show the AI digest')
   .option('--deep', 'richer, sectioned AI digest using trend/range context (slower)')
   .action(async (opts: { model?: string; table: boolean; deep?: boolean }) => {
@@ -250,9 +253,10 @@ program
     const { system, prompt } = buildDigestPrompt(rows, new Date().toLocaleDateString(), { deep: opts.deep });
     const spinner = ora(opts.deep ? 'Generating deep AI digest…' : 'Generating AI digest…').start();
     try {
-      const text = await generate(prompt, { model: opts.model, system });
+      const model = await resolveModel(await preferredModel(opts.model));
+      const text = await generate(prompt, { model, system });
       spinner.stop();
-      console.log(chalk.bold.cyan('\nAI Digest'));
+      console.log(chalk.bold.cyan('\nAI Digest'), chalk.dim(`(model: ${model})`));
       console.log(text);
       console.log('');
     } catch (err) {
